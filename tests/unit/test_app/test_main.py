@@ -1,12 +1,16 @@
 """Tests for application lifespan and startup logic"""
 
 import importlib
+import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from agent_server.auth import middleware as auth_middleware
+from agent_server.config import graph_config
+from agent_server.config.graph_config import ConfigError
 from agent_server.infra.observability.base import get_observability_manager
 
 
@@ -258,6 +262,66 @@ async def test_lifespan_fails_before_any_db_work_on_invalid_durability_default(
             mock_db_manager.initialize.assert_not_called()
     finally:
         run_preparation.get_default_durability.cache_clear()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_type", "config", "error", "match"),
+    [
+        ("custom", {"graphs": {}}, auth_middleware.AuthLoadError, "AUTH_TYPE=custom"),
+        ("costum", {"graphs": {}}, auth_middleware.AuthLoadError, "Unknown AUTH_TYPE"),
+        ("noop", {"auth": "./auth.py:auth"}, ConfigError, "must be an object"),
+        ("noop", {"auth": {"paht": "./auth.py:auth"}}, ConfigError, "Unknown key"),
+        ("noop", {"auth": {"path": False}}, ConfigError, "must be a string"),
+        ("noop", {"auth": {"path": ""}}, auth_middleware.AuthLoadError, "missing ':'"),
+    ],
+)
+async def test_lifespan_rejects_invalid_auth_before_db_work(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    auth_type: str,
+    config: dict[str, Any],
+    error: type[Exception],
+    match: str,
+) -> None:
+    from agent_server.app import main as main_module
+
+    # Use a real config and the real backend; only external startup effects are mocked.
+    (tmp_path / "langgraph.json").write_text(json.dumps(config))
+    monkeypatch.setattr(graph_config.settings.app, "GRAPHS_CONFIG", str(tmp_path / "langgraph.json"))
+    monkeypatch.setattr(auth_middleware.settings.app, "AUTH_TYPE", auth_type)
+    with (
+        patch("agent_server.app.main.run_migrations_async", new_callable=AsyncMock) as migrations,
+        patch("agent_server.app.main.db_manager") as database,
+    ):
+        database.initialize = AsyncMock()
+        with pytest.raises(error, match=match):
+            async with main_module.lifespan(MagicMock()):
+                pass
+        migrations.assert_not_called()
+        database.initialize.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_lifespan_rejects_missing_named_config_before_db_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from agent_server.app import main as main_module
+
+    monkeypatch.setattr(graph_config.settings.app, "GRAPHS_CONFIG", str(tmp_path / "missing.json"))
+    monkeypatch.setattr(auth_middleware.settings.app, "AUTH_TYPE", "noop")
+    with (
+        patch("agent_server.app.main.run_migrations_async", new_callable=AsyncMock) as migrations,
+        patch("agent_server.app.main.db_manager") as database,
+    ):
+        database.initialize = AsyncMock()
+        with pytest.raises(ConfigError, match="missing.json"):
+            async with main_module.lifespan(MagicMock()):
+                pass
+        migrations.assert_not_called()
+        database.initialize.assert_not_called()
 
 
 @pytest.mark.unit

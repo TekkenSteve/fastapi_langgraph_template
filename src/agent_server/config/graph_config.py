@@ -187,22 +187,30 @@ class AuthConfig(TypedDict, total=False):
     """Disable authentication for LangGraph Studio connections"""
 
 
+# These LangGraph auth options do not affect admission and are not implemented here.
+_UNSUPPORTED_AUTH_KEYS = frozenset({"openapi", "cache"})
+
+
+class ConfigError(ValueError):
+    """A config file or authentication setting cannot be used as written."""
+
+
 def _resolve_config_path() -> Path | None:
     """Resolve config file path using standard resolution order.
 
     Resolution order:
-    1) GRAPHS_CONFIG env var (if set and file exists)
+    1) GRAPHS_CONFIG env var (must exist when set)
     2) langgraph.json in CWD
 
     Returns:
         Path to config file or None if not found
     """
-    # 1) Env var override - only use if file actually exists
+    # Never substitute another file for a named config: it may omit authentication.
     if env_path := settings.app.GRAPHS_CONFIG:
         path = Path(env_path)
         if path.exists():
             return path
-        logger.warning(f"GRAPHS_CONFIG={env_path!r} not found, falling back to config discovery")
+        raise ConfigError(f"GRAPHS_CONFIG={env_path!r} not found")
 
     # 2) langgraph.json in CWD
     default_path = Path("langgraph.json")
@@ -340,18 +348,33 @@ def load_auth_config() -> AuthConfig | None:
 
     Returns:
         Auth configuration dict or None if not found
+
+    Raises:
+        ConfigError: The auth section is malformed; treating it as absent would disable authentication.
     """
     config = load_config()
     if config is None:
         return None
 
     auth_config = config.get("auth")
-    if auth_config:
-        config_path = _resolve_config_path()
-        logger.info(f"Loaded auth config from {config_path}")
-        return auth_config
+    if auth_config is None or auth_config == {}:
+        return None
+    if not isinstance(auth_config, dict):
+        raise ConfigError(
+            f'\'auth\' must be an object such as {{"path": "./auth.py:auth"}}, not {type(auth_config).__name__}'
+        )
+    unknown = set(auth_config) - set(AuthConfig.__annotations__) - _UNSUPPORTED_AUTH_KEYS
+    if unknown:
+        raise ConfigError(
+            f"Unknown key(s) in 'auth': {sorted(unknown)}. Supported: {sorted(AuthConfig.__annotations__)}"
+        )
+    if "path" in auth_config and not isinstance(auth_config["path"], str):
+        raise ConfigError("'auth.path' must be a string such as './auth.py:auth'")
+    if ignored := sorted(_UNSUPPORTED_AUTH_KEYS & set(auth_config)):
+        logger.warning(f"auth keys {ignored} are not supported by this server and have no effect")
 
-    return None
+    logger.info(f"Loaded auth config from {_resolve_config_path()}")
+    return auth_config
 
 
 def get_config_dir() -> Path | None:

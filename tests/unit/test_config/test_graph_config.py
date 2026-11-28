@@ -14,6 +14,12 @@ from agent_server.config.graph_config import (
 from agent_server.config.settings import settings
 
 
+@pytest.fixture(autouse=True)
+def discover_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These loader tests exercise discovery, not an explicitly named config."""
+    monkeypatch.setattr(settings.app, "GRAPHS_CONFIG", "")
+
+
 def test_load_http_config_from_langgraph_json(tmp_path, monkeypatch):
     """Test loading HTTP config from langgraph.json in the CWD"""
     # Change to temp directory

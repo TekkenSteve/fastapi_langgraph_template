@@ -114,11 +114,17 @@ Two files:
 
 `GRAPHS_CONFIG` env var points at a different config file when needed (e.g. `langgraph.auth.json` for the auth-enabled stack).
 
-`auth.path` is strict: if it is set but the module cannot be loaded (missing file, import error, or the named variable is not an `Auth` instance), startup fails instead of falling back to the shared `anonymous` identity.
+Authentication configuration fails closed: malformed `auth` sections, unknown auth keys or `AUTH_TYPE` values, `AUTH_TYPE=custom` without `auth.path`, and an explicitly configured missing `GRAPHS_CONFIG` file stop startup. A configured `auth.path` that cannot load (missing file, import error, or a variable that is not an `Auth` instance) also stops startup instead of falling back to the shared `anonymous` identity. With no auth path and `AUTH_TYPE=noop`, anonymous mode remains available.
 
-v2 `run.start` / `input.respond` authorize as `threads.create_run` plus `assistants.read`, the same chain as v1 run creation.
+v1 run creation and v2 `run.start` / `input.respond` authorize as `threads.create_run` plus `assistants.read`; on existing threads they also check `threads.read`. Returned read/search/delete filters constrain resource metadata, including thread state/history/runs/streams, assistants used by runs or crons, and cron search/count/delete. A filtered-out resource returns 404. Update-handler dicts are not visibility filters; their request-edit semantics remain unchanged.
+
+Cron creation also authorizes `threads.create_run` for the scheduled run, even when initially disabled. Updates authorize the effective run whenever the cron remains enabled or its run payload changes (including a payload edit combined with disabling). Handler-injected `config`/`context` are persisted for subsequent firings; recurring firings use that stored configuration, rather than re-running request-time handlers.
 
 A graph entry is either the path string above or an object form with metadata — `"shopping_agent": {"path": "./src/graphs/shopping_agent/graph.py:graph", "description": "…"}`. The description is synced into the graph's default assistant at startup (a changed one bumps its version; the old description stays in the version history).
+
+### Run list projection
+
+`GET /threads/{thread_id}/runs?select=run_id&select=status` returns exactly the requested fields; repeat `select` to choose more fields. Omitting it preserves the full run response. Unknown field names return 422. Leaving out `output` avoids loading that potentially large database column. The list response schema has no required fields so projections are valid; other run endpoints retain their required fields.
 
 ## Common tasks
 

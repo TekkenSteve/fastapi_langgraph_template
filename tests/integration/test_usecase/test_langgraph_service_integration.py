@@ -125,6 +125,7 @@ class TestLangGraphServiceRealFiles:
         """Test error with missing config file"""
         with (
             patch("agent_server.repo.graphs.langgraph_service.LangGraphService._ensure_default_assistants"),
+            patch.object(settings.app, "GRAPHS_CONFIG", ""),
             patch("pathlib.Path.exists", return_value=False),
         ):
             service = LangGraphService("nonexistent.json")

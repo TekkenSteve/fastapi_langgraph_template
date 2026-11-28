@@ -211,7 +211,7 @@ class TestApplyCreateRunAuth:
         with patch(
             "agent_server.usecase.execution.run_preparation.handle_event", new_callable=AsyncMock, side_effect=_handler
         ):
-            await _apply_create_run_auth(mock_user, "t", request)
+            await _apply_create_run_auth(mock_user, "t", request, session=AsyncMock(), thread_exists=False)
 
         assert request.config == {"original": "kept"}
 
@@ -227,7 +227,7 @@ class TestApplyCreateRunAuth:
         with patch(
             "agent_server.usecase.execution.run_preparation.handle_event", new_callable=AsyncMock, side_effect=_handler
         ):
-            await _apply_create_run_auth(mock_user, "t", request)
+            await _apply_create_run_auth(mock_user, "t", request, session=AsyncMock(), thread_exists=False)
 
         assert request.config == {"original": "kept", "injected_via_value": True}
 
@@ -239,9 +239,11 @@ class TestApplyCreateRunAuth:
         with patch(
             "agent_server.usecase.execution.run_preparation.handle_event",
             new_callable=AsyncMock,
-            return_value={"config": {"injected": True}, "context": {"injected_ctx": 2}},
+            side_effect=lambda ctx, _value: (
+                {"config": {"injected": True}, "context": {"injected_ctx": 2}} if ctx.action == "create_run" else None
+            ),
         ):
-            await _apply_create_run_auth(mock_user, "t", request)
+            await _apply_create_run_auth(mock_user, "t", request, session=AsyncMock(), thread_exists=False)
 
         assert request.config == {"original": "kept", "injected": True}
         assert request.context == {"injected_ctx": 2}

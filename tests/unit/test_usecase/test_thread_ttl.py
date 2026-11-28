@@ -49,6 +49,7 @@ class TestResolveConfig:
 
     def test_returns_none_when_no_source_configured(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(settings.app, "GRAPHS_CONFIG", "")
 
         assert get_thread_ttl_config() is None
 

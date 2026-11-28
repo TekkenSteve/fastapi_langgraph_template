@@ -27,7 +27,11 @@ from fastapi.routing import APIRoute
 from agent_server.auth.deps import require_auth
 from agent_server.auth.handlers import build_auth_context, handle_event
 from agent_server.auth.registry import is_self_dispatching, lookup_route_auth
+from agent_server.auth.scope import ensure_thread_visible
 from agent_server.domain.user import User
+
+# Update handlers edit request metadata rather than constrain resource visibility.
+FILTERED_THREAD_ACTIONS: frozenset[str] = frozenset({"read", "search", "delete"})
 
 logger = structlog.getLogger(__name__)
 
@@ -83,8 +87,10 @@ def build_auth_enforcer(resource: str, action: str) -> Callable[..., Awaitable[N
         # resource, so a crafted body must not swap the id a handler authorizes.
         value: dict[str, Any] = {**await _read_json_body(request), **request.path_params}
         ctx = build_auth_context(user, resource, action)
-        await handle_event(ctx, value)
+        filters = await handle_event(ctx, value)
         mark_dispatched(resource, action)
+        if resource == "threads" and action in FILTERED_THREAD_ACTIONS and "thread_id" in request.path_params:
+            await ensure_thread_visible(request.path_params["thread_id"], user, filters)
 
     return enforce
 

@@ -1,6 +1,5 @@
 """Unit tests for auth middleware"""
 
-import os
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -238,27 +237,6 @@ class TestLangGraphAuthBackend:
             assert isinstance(credentials, AuthCredentials)
 
     @pytest.mark.asyncio
-    async def test_authenticate_no_auth_instance_defaults_to_noop(self):
-        """Test that no auth instance defaults to noop (anonymous) regardless of AUTH_TYPE"""
-        backend = LangGraphAuthBackend()
-        backend.auth_instance = None
-
-        mock_conn = Mock(spec=HTTPConnection)
-        mock_conn.headers = {}
-
-        # Test with AUTH_TYPE=custom - should still default to noop
-        with patch("agent_server.auth.middleware.settings") as mock_settings:
-            mock_settings.app.AUTH_TYPE = "custom"
-            result = await backend.authenticate(mock_conn)
-
-            # Should return anonymous user even when AUTH_TYPE=custom
-            assert result is not None
-            credentials, user = result
-            assert user.identity == "anonymous"
-            assert user.display_name == "Anonymous User"
-            assert user.is_authenticated is False
-
-    @pytest.mark.asyncio
     async def test_authenticate_no_handler(self):
         """Test authentication when no handler is configured"""
         mock_auth_instance = Mock()
@@ -401,31 +379,41 @@ class TestLangGraphAuthBackend:
 
 
 class TestGetAuthBackend:
-    """Test get_auth_backend function"""
-
-    def test_get_auth_backend_noop(self):
-        """Test getting auth backend with noop type"""
-        with patch.dict(os.environ, {"AUTH_TYPE": "noop"}):
+    @pytest.mark.parametrize("auth_type", ["noop", ""])
+    def test_noop_without_auth_path_serves_anonymous(self, monkeypatch: pytest.MonkeyPatch, auth_type: str) -> None:
+        monkeypatch.setattr("agent_server.auth.middleware.settings.app.AUTH_TYPE", auth_type)
+        with patch("agent_server.auth.middleware.load_auth_config", return_value=None):
             backend = get_auth_backend()
-            assert isinstance(backend, LangGraphAuthBackend)
+        assert isinstance(backend, LangGraphAuthBackend)
+        assert backend.auth_instance is None
 
-    def test_get_auth_backend_custom(self):
-        """Test getting auth backend with custom type"""
-        with patch.dict(os.environ, {"AUTH_TYPE": "custom"}):
-            backend = get_auth_backend()
-            assert isinstance(backend, LangGraphAuthBackend)
+    @pytest.mark.parametrize("config", [None, {"disable_studio_auth": True}, {"cache": {}}])
+    def test_custom_without_auth_path_refuses(self, monkeypatch: pytest.MonkeyPatch, config: dict | None) -> None:
+        monkeypatch.setattr("agent_server.auth.middleware.settings.app.AUTH_TYPE", "custom")
+        with (
+            patch("agent_server.auth.middleware.load_auth_config", return_value=config),
+            pytest.raises(AuthLoadError, match="AUTH_TYPE=custom"),
+        ):
+            get_auth_backend()
 
-    def test_get_auth_backend_unknown(self):
-        """Test getting auth backend with unknown type"""
-        with patch.dict(os.environ, {"AUTH_TYPE": "unknown"}):
+    @pytest.mark.parametrize("auth_type", ["noop", "custom"])
+    def test_configured_auth_loads_for_both_types(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, auth_type: str
+    ) -> None:
+        monkeypatch.setattr("agent_server.auth.middleware.settings.app.AUTH_TYPE", auth_type)
+        (tmp_path / "my_auth.py").write_text("from langgraph_sdk import Auth; auth = Auth()")
+        with (
+            patch("agent_server.auth.middleware.load_auth_config", return_value={"path": "./my_auth.py:auth"}),
+            patch("agent_server.auth.middleware.get_config_dir", return_value=tmp_path),
+        ):
             backend = get_auth_backend()
-            assert isinstance(backend, LangGraphAuthBackend)
+        assert isinstance(backend.auth_instance, Auth)
 
-    def test_get_auth_backend_default(self):
-        """Test getting auth backend with no AUTH_TYPE set"""
-        with patch.dict(os.environ, {}, clear=True):
-            backend = get_auth_backend()
-            assert isinstance(backend, LangGraphAuthBackend)
+    @pytest.mark.parametrize("auth_type", ["unknown", "costum", "jwt"])
+    def test_unknown_auth_type_refuses(self, monkeypatch: pytest.MonkeyPatch, auth_type: str) -> None:
+        monkeypatch.setattr("agent_server.auth.middleware.settings.app.AUTH_TYPE", auth_type)
+        with pytest.raises(AuthLoadError, match="Unknown AUTH_TYPE"):
+            get_auth_backend()
 
 
 class TestOnAuthError:
