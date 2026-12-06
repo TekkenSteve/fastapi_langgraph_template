@@ -89,6 +89,32 @@ class TestValidateResumeCommand:
         session.scalar.assert_not_awaited()
 
 
+class TestUpdateThreadMetadata:
+    async def test_rejects_foreign_thread_before_writing(self) -> None:
+        session = _session_returning(SimpleNamespace(user_id="other-user"))
+        with pytest.raises(HTTPException) as exc:
+            await mod.update_thread_metadata(session, "t1", "a1", "g1", user_id="caller")
+        assert exc.value.status_code == 404
+        session.execute.assert_not_awaited()
+        session.add.assert_not_called()
+
+    async def test_update_is_owner_scoped_and_rejects_a_racing_replacement(self) -> None:
+        session = _session_returning(SimpleNamespace(user_id="caller"))
+        session.execute.return_value = SimpleNamespace(rowcount=0)
+        with pytest.raises(HTTPException) as exc:
+            await mod.update_thread_metadata(session, "t1", "a1", "g1", user_id="caller")
+        assert exc.value.status_code == 404
+        stmt = session.execute.await_args.args[0]
+        assert "thread.user_id =" in str(stmt)
+        assert "caller" in stmt.compile().params.values()
+
+    async def test_updates_owned_thread(self) -> None:
+        session = _session_returning(SimpleNamespace(user_id="caller"))
+        session.execute.return_value = SimpleNamespace(rowcount=1)
+        await mod.update_thread_metadata(session, "t1", "a1", "g1", user_id="caller")
+        session.execute.assert_awaited_once()
+
+
 class TestResolveCheckpoint:
     """The top-level checkpoint_id folds into checkpoint; checkpoint keys win."""
 

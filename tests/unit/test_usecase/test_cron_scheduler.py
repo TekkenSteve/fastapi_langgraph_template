@@ -446,13 +446,16 @@ class TestFireCron:
             mock_prepare.side_effect = HTTPException(404, "assistant not found")
             # Should not raise
             await scheduler._fire_cron(mock_session, cron)
-            # Releases the claim (claimed_until=None) so next tick can retry.
+            mock_session.rollback.assert_awaited_once()
             mock_session.execute.assert_awaited_once()
+            params = mock_session.execute.await_args.args[0].compile().params
+            assert params["next_run_date"] > cron.next_run_date
+            assert params["claimed_until"] is None
             mock_session.commit.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_does_not_advance_next_run_date_on_non_http_error(self) -> None:
-        """Non-HTTPException from _prepare_run must not advance the schedule."""
+    async def test_advances_next_run_date_on_non_http_error(self) -> None:
+        """Failed preparation rolls back before advancing, avoiding due-batch starvation."""
         scheduler = CronScheduler()
         cron = _make_cron_orm(end_time=None)
         cron.end_time = None
@@ -471,13 +474,40 @@ class TestFireCron:
             mock_prepare.side_effect = RuntimeError("database connection lost")
             # Should not raise
             await scheduler._fire_cron(mock_session, cron)
-            # Releases the claim only; next_run_date is NOT advanced.
+            mock_session.rollback.assert_awaited_once()
             mock_session.execute.assert_awaited_once()
-            stmt = mock_session.execute.call_args[0][0]
-            compiled = str(stmt.compile(compile_kwargs={"literal_binds": False}))
-            assert "claimed_until" in compiled
-            assert "next_run_date" not in compiled
+            params = mock_session.execute.await_args.args[0].compile().params
+            assert params["next_run_date"] > cron.next_run_date
+            assert params["claimed_until"] is None
+            assert [call[0] for call in mock_session.mock_calls] == ["rollback", "execute", "commit"]
             mock_session.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [HTTPException(404, "assistant missing"), RuntimeError("prepare failed")])
+    async def test_failed_expired_cron_is_disabled_after_rollback(self, error: Exception) -> None:
+        cron = _make_cron_orm(thread_id="bound", end_time=datetime.now(UTC) - timedelta(hours=1))
+        session = AsyncMock()
+        with patch("agent_server.usecase.cron.scheduler._prepare_run", side_effect=error):
+            await CronScheduler._fire_cron(session, cron)
+
+        assert [call[0] for call in session.mock_calls] == ["rollback", "execute", "commit"]
+        params = session.execute.await_args.args[0].compile().params
+        assert params["enabled"] is False
+        assert params["claimed_until"] is None
+
+    @pytest.mark.asyncio
+    async def test_database_outage_does_not_commit_a_claim_release(self) -> None:
+        cron = _make_cron_orm(thread_id="bound")
+        session = AsyncMock()
+        session.execute.side_effect = RuntimeError("database unavailable")
+        with (
+            patch("agent_server.usecase.cron.scheduler._prepare_run", side_effect=RuntimeError("database unavailable")),
+            pytest.raises(RuntimeError, match="database unavailable"),
+        ):
+            await CronScheduler._fire_cron(session, cron)
+
+        session.rollback.assert_awaited_once()
+        session.commit.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_builds_run_create_from_payload(self) -> None:

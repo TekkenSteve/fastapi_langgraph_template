@@ -74,20 +74,22 @@ async def _authorize_cron_create(
         cron_value["thread_id"] = thread_id
     await handle_event(build_auth_context(user, "crons", "create"), cron_value)
 
-    await _authorize_assistant_read(user, request.assistant_id, session=session)
-
-    if thread_id is not None:
-        filters = await handle_event(
-            build_auth_context(user, "threads", "read"),
-            {"thread_id": thread_id},
-        )
-        await ensure_thread_visible(thread_id, user, filters, session=session)
-    else:
-        await handle_event(build_auth_context(user, "threads", "search"), {})
-
+    await _authorize_cron_targets(user, request.assistant_id, thread_id, session=session)
     await _authorize_scheduled_run(
         user, request, assistant_id=request.assistant_id, payload=_build_payload(request), thread_id=thread_id
     )
+
+
+async def _authorize_cron_targets(
+    user: User, assistant_id: str, thread_id: str | None, *, session: AsyncSession
+) -> None:
+    """Check the assistant and thread targets before authorizing a scheduled run."""
+    await _authorize_assistant_read(user, assistant_id, session=session)
+    if thread_id is None:
+        await handle_event(build_auth_context(user, "threads", "search"), {})
+        return
+    filters = await handle_event(build_auth_context(user, "threads", "read"), {"thread_id": thread_id})
+    await ensure_thread_visible(thread_id, user, filters, session=session)
 
 
 async def _authorize_scheduled_run(
@@ -177,6 +179,7 @@ async def update_cron(
     request: CronUpdate,
     user: User = Depends(get_current_user),
     service: CronService = Depends(get_cron_service),
+    session: AsyncSession = Depends(get_session),
 ) -> CronResponse:
     """Update an existing cron job.
 
@@ -195,7 +198,9 @@ async def update_cron(
     patch_payload = _build_payload(request)
     enabled_after = request.enabled if request.enabled is not None else cron.enabled
     # Check a changed run even when disabling: a concurrent enable would otherwise fire a run no one authorized.
+    # Disabling alone must remain possible after access to the assistant or thread is revoked.
     if enabled_after or patch_payload:
+        await _authorize_cron_targets(user, cron.assistant_id, cron.thread_id, session=session)
         await _authorize_scheduled_run(
             user,
             request,

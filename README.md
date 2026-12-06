@@ -118,7 +118,17 @@ Authentication configuration fails closed: malformed `auth` sections, unknown au
 
 v1 run creation and v2 `run.start` / `input.respond` authorize as `threads.create_run` plus `assistants.read`; on existing threads they also check `threads.read`. Returned read/search/delete filters constrain resource metadata, including thread state/history/runs/streams, assistants used by runs or crons, and cron search/count/delete. A filtered-out resource returns 404. Update-handler dicts are not visibility filters; their request-edit semantics remain unchanged.
 
-Cron creation also authorizes `threads.create_run` for the scheduled run, even when initially disabled. Updates authorize the effective run whenever the cron remains enabled or its run payload changes (including a payload edit combined with disabling). Handler-injected `config`/`context` are persisted for subsequent firings; recurring firings use that stored configuration, rather than re-running request-time handlers.
+Cron creation also authorizes `threads.create_run` for the scheduled run, even when initially disabled. Updates re-check `assistants.read`, the associated thread (`threads.read` for thread-bound crons, `threads.search` for stateless ones), and `threads.create_run` whenever the cron remains enabled or its run payload changes (including a payload edit combined with disabling). A disable-only update still needs only `crons.update`, so a caller can stop a cron after losing access to its assistant. Handler-injected `config`/`context` are persisted for subsequent firings; recurring firings use that stored configuration, rather than re-running request-time handlers.
+
+The shared-assistant owner identity `system` is reserved: an authentication handler returning it is rejected with 401. POST state requests that only read state also dispatch `threads.read` and honor its visibility filter.
+
+### Run configuration isolation
+
+Client root shorthand is normalized into `configurable`; explicit configurable values take precedence. Checkpoint objects contribute only `checkpoint_id`, `checkpoint_ns`, and `checkpoint_map`. The server applies routing and identity keys last, and strips reserved keys from client config metadata as well. JSON `callbacks` are discarded. Unlike templates that allow identity selection in no-auth mode, this project always pins the acting user—even for anonymous callers—because skills and MCP credentials depend on that identity.
+
+### Cron scheduling reliability
+
+Malformed timezone keys are rejected with 422 on create/update. Stored invalid timezones fall back to UTC with a warning. Failed firings advance their schedule rather than repeatedly occupying the oldest due slots and starving other users' crons.
 
 A graph entry is either the path string above or an object form with metadata — `"shopping_agent": {"path": "./src/graphs/shopping_agent/graph.py:graph", "description": "…"}`. The description is synced into the graph's default assistant at startup (a changed one bumps its version; the old description stays in the version history).
 

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agent_server.auth.deps import auth_dependency, get_current_user
 from agent_server.auth.filters import build_metadata_filter
 from agent_server.auth.handlers import build_auth_context, handle_event
+from agent_server.auth.scope import ensure_thread_visible
 from agent_server.domain import (
     Thread,
     ThreadCheckpoint,
@@ -36,7 +37,7 @@ from agent_server.domain import (
     User,
 )
 from agent_server.domain.errors import CONFLICT, NOT_FOUND, AgentProtocolError
-from agent_server.domain.run_config import strip_pinned_config_keys
+from agent_server.domain.run_config import checkpoint_coordinates
 from agent_server.domain.search_limit import effective_search_limit
 from agent_server.repo.database import db_manager
 from agent_server.repo.jsonb import jsonb_patch, jsonb_shallow_merge
@@ -515,6 +516,9 @@ async def update_thread_state(
     """
     # GET-shim only fires when body has no mutation or checkpoint targeting.
     if request.values is None and request.as_node is None and request.checkpoint_id is None and not request.checkpoint:
+        # A read through the update route must also honor the read handler's visibility filter.
+        filters = await handle_event(build_auth_context(user, "threads", "read"), {"thread_id": thread_id})
+        await ensure_thread_visible(thread_id, user, filters)
         return await get_thread_state(
             thread_id=thread_id,
             subgraphs=request.subgraphs or False,
@@ -541,7 +545,7 @@ async def update_thread_state(
         if request.checkpoint_id:
             config["configurable"]["checkpoint_id"] = request.checkpoint_id
         if request.checkpoint:
-            config["configurable"].update(strip_pinned_config_keys(request.checkpoint))
+            config["configurable"].update(checkpoint_coordinates(request.checkpoint))
         if request.checkpoint_ns:
             config["configurable"]["checkpoint_ns"] = request.checkpoint_ns
 
@@ -770,7 +774,7 @@ async def get_thread_history_post(
 
         config: dict[str, Any] = create_thread_config(thread_id, user)
         if checkpoint:
-            cfg_cp = strip_pinned_config_keys(checkpoint)
+            cfg_cp = checkpoint_coordinates(checkpoint)
             if checkpoint_ns is not None:
                 cfg_cp.setdefault("checkpoint_ns", checkpoint_ns)
             config["configurable"].update(cfg_cp)

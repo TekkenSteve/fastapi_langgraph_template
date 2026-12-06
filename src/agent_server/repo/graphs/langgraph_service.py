@@ -28,8 +28,12 @@ from langgraph_sdk.auth.types import BaseUser
 
 from agent_server.config.constants import ASSISTANT_NAMESPACE_UUID
 from agent_server.config.graph_config import GraphRegistryEntry, parse_graph_entry
-from agent_server.domain.run_config import strip_pinned_config_keys
-from agent_server.domain.user import User
+from agent_server.domain.run_config import (
+    SERVER_PINNED_IDENTITY_KEYS,
+    checkpoint_coordinates,
+    sanitize_client_config,
+)
+from agent_server.domain.user import SYSTEM_USER_ID, User
 from agent_server.infra.observability.base import (
     get_tracing_callbacks,
     get_tracing_metadata,
@@ -228,7 +232,7 @@ class LangGraphService:
                     select(AssistantORM).where(AssistantORM.assistant_id == assistant_id).with_for_update()
                 )
                 if existing:
-                    if existing.user_id == "system" and existing.description != description:
+                    if existing.user_id == SYSTEM_USER_ID and existing.description != description:
                         # New version row, not an in-place edit: the description a
                         # run was started with must stay recoverable.
                         max_version = await session.scalar(
@@ -262,7 +266,7 @@ class LangGraphService:
                         description=description,
                         graph_id=graph_id,
                         config={},
-                        user_id="system",
+                        user_id=SYSTEM_USER_ID,
                         metadata_dict={"created_by": "system"},
                     )
                 )
@@ -690,47 +694,27 @@ def get_langgraph_service() -> LangGraphService:
     return _langgraph_service
 
 
-def inject_user_context(user: Any | None, base_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Inject user context into LangGraph configuration for user isolation.
-
-    Passes ALL user fields (including custom auth handler fields like
-    subscription_tier, team_id, etc.) to the graph config under
-    'langgraph_auth_user'.
-
-    The identity keys are *overwritten*, never defaulted: a client-supplied
-    ``configurable.user_id`` would otherwise let one tenant run as another
-    (skills, MCP connections and graph tools resolve the acting user here).
-
-    Args:
-        user: User object with identity and optional extra fields
-        base_config: Base configuration to extend
-
-    Returns:
-        Configuration dict with user context injected
-    """
+def inject_user_context(user: User | BaseUser | None, base_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Overwrite all acting-user keys with the server identity, including in no-auth mode."""
     config: dict[str, Any] = (base_config or {}).copy()
-    config["configurable"] = config.get("configurable", {})
-
-    # Server-authoritative identity (only if a user exists); overwrite any
-    # client-supplied copy instead of honoring it.
+    configurable = {k: v for k, v in config.get("configurable", {}).items() if k not in SERVER_PINNED_IDENTITY_KEYS}
     if user:
-        config["configurable"]["user_id"] = user.identity
-        config["configurable"]["user_display_name"] = getattr(user, "display_name", None) or user.identity
-        config["configurable"]["langgraph_auth_user"] = user
-
+        configurable.update(
+            user_id=user.identity,
+            user_display_name=getattr(user, "display_name", None) or user.identity,
+            langgraph_auth_user=user,
+            langgraph_auth_user_id=user.identity,
+            langgraph_auth_permissions=getattr(user, "permissions", None) or [],
+        )
+    config["configurable"] = configurable
     return config
 
 
-def create_thread_config(
-    thread_id: str, user: User | BaseUser | None, *, additional_config: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """Create LangGraph configuration for a specific thread with user context"""
-    base_config = {"configurable": {"thread_id": thread_id}}
-
-    if additional_config:
-        base_config.update(additional_config)
-
-    return inject_user_context(user, base_config)
+def create_thread_config(thread_id: str, user: User | BaseUser | None) -> dict[str, Any]:
+    """Create thread config using only server-owned thread and caller identity."""
+    config = inject_user_context(user)
+    config["configurable"]["thread_id"] = thread_id
+    return config
 
 
 def create_run_config(
@@ -738,49 +722,21 @@ def create_run_config(
     thread_id: str,
     user: User | BaseUser | None,
     *,
+    assistant_id: str | None,
+    graph_id: str,
     additional_config: dict[str, Any] | None = None,
     checkpoint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create LangGraph configuration for a specific run with full context.
+    """Normalize client config, apply checkpoint coordinates, then pin server authority."""
+    cfg = sanitize_client_config(additional_config)
+    cfg["configurable"].update(checkpoint_coordinates(checkpoint))
+    cfg = inject_user_context(user, cfg)
+    cfg["configurable"].update(thread_id=thread_id, run_id=run_id, assistant_id=assistant_id, graph_id=graph_id)
+    cfg["run_id"] = run_id
 
-    Additive for client keys, except thread_id/run_id which are forced: a
-    body-supplied configurable.thread_id would redirect execution to another
-    user's thread (the checkpointer keys on thread_id alone).
-    """
-    from copy import deepcopy
-
-    cfg: dict = deepcopy(additional_config) if additional_config else {}
-    cfg.setdefault("configurable", {})
-
-    # Server-authoritative — overwrite, never honor a client override.
-    cfg["configurable"]["thread_id"] = thread_id
-    cfg["configurable"]["run_id"] = run_id
-
-    # Ensure the root run ID is set to match so that astream_events recognizes it
-    cfg.setdefault("run_id", run_id)
-
-    # Add observability callbacks from various potential sources
     tracing_callbacks = get_tracing_callbacks()
     if tracing_callbacks:
-        existing_callbacks = cfg.get("callbacks", [])
-        if not isinstance(existing_callbacks, list):
-            # If we want to be more robust, we can log a warning here
-            existing_callbacks = []
-
-        # Combine existing callbacks with new tracing callbacks to be non-destructive
-        cfg["callbacks"] = existing_callbacks + tracing_callbacks
-
-    # Add metadata from all observability providers (independent of callbacks)
+        cfg["callbacks"] = tracing_callbacks
     cfg.setdefault("metadata", {})
-    user_identity = user.identity if user else None
-    observability_metadata = get_tracing_metadata(run_id, thread_id, user_identity)
-    cfg["metadata"].update(observability_metadata)
-
-    # Apply checkpoint parameters if provided. Strip pinned identity keys so a
-    # client checkpoint can't redirect execution to another user's thread.
-    if checkpoint and isinstance(checkpoint, dict):
-        safe = strip_pinned_config_keys(checkpoint)
-        cfg["configurable"].update({k: v for k, v in safe.items() if v is not None})
-
-    # Finally inject user context via existing helper
-    return inject_user_context(user, cfg)
+    cfg["metadata"].update(get_tracing_metadata(run_id, thread_id, user.identity if user else None))
+    return cfg

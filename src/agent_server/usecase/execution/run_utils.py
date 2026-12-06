@@ -6,9 +6,6 @@ from langgraph.types import Command, Send
 
 logger = structlog.getLogger(__name__)
 
-# A body-supplied thread_id overrides the route-verified one (the checkpointer
-# keys on thread_id alone), so the server pins these instead of trusting them.
-
 
 def map_command_to_langgraph(cmd: dict[str, Any]) -> Command:
     """Convert an API command dict to a LangGraph Command object."""

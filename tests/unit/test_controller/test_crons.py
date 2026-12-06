@@ -8,10 +8,11 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 
-from agent_server.controller.http.routers.crons import _authorize_cron_create, _trigger_first_run
+from agent_server.controller.http.routers.crons import _authorize_cron_create, _trigger_first_run, update_cron
 from agent_server.domain import Run, User
-from agent_server.domain.crons import CronCreate
+from agent_server.domain.crons import CronCreate, CronUpdate
 
 
 def _make_cron(
@@ -209,7 +210,6 @@ class TestAuthorizeCronCreate:
     @pytest.mark.asyncio
     async def test_chain_stops_when_assistants_read_denies(self, user: User, request_body: CronCreate) -> None:
         """A 403 from assistants.read must short-circuit before threads.read fires."""
-        from fastapi import HTTPException
 
         async def fake_handle(ctx, _value: dict[str, object]) -> None:
             if ctx.resource == "assistants":
@@ -224,3 +224,69 @@ class TestAuthorizeCronCreate:
         assert exc_info.value.status_code == 403
         # Only crons.create and assistants.read should have run.
         assert mock_handle.await_count == 2
+
+
+class TestAuthorizeCronUpdate:
+    """Updates must re-check the same targets as creation, except a disable-only patch."""
+
+    @pytest.mark.parametrize("thread_id", [None, "t-42"])
+    @pytest.mark.parametrize(
+        "body",
+        [{"enabled": True}, {"schedule": "0 1 * * *"}, {"enabled": False, "input": {"q": 2}}],
+    )
+    async def test_update_fires_full_chain(self, thread_id: str | None, body: dict[str, Any]) -> None:
+        user = User(identity="alice")
+        cron = _make_cron(thread_id=thread_id)
+        cron.enabled = True
+        service = AsyncMock()
+        service.get_owned_cron.return_value = cron
+        session = AsyncMock()
+        with (
+            _patch_handle_event() as handle,
+            patch(
+                "agent_server.controller.http.routers.crons.ensure_thread_visible", new_callable=AsyncMock
+            ) as visible,
+        ):
+            await update_cron("cron-001", CronUpdate(**body), user, service, session)
+
+        assert [(call.args[0].resource, call.args[0].action) for call in handle.await_args_list] == [
+            ("crons", "update"),
+            ("assistants", "read"),
+            ("threads", "read" if thread_id else "search"),
+            ("threads", "create_run"),
+        ]
+        if thread_id:
+            visible.assert_awaited_once_with(thread_id, user, None, session=session)
+        else:
+            visible.assert_not_awaited()
+        service.update_cron.assert_awaited_once()
+
+    async def test_disable_only_skips_target_checks(self) -> None:
+        cron = _make_cron(thread_id="t-42")
+        cron.enabled = True
+        service = AsyncMock()
+        service.get_owned_cron.return_value = cron
+        with _patch_handle_event() as handle:
+            await update_cron("cron-001", CronUpdate(enabled=False), User(identity="alice"), service, AsyncMock())
+
+        assert [(call.args[0].resource, call.args[0].action) for call in handle.await_args_list] == [
+            ("crons", "update")
+        ]
+        service.update_cron.assert_awaited_once()
+
+    @pytest.mark.parametrize("denied_resource", ["assistants", "threads"])
+    async def test_target_denial_stops_update(self, denied_resource: str) -> None:
+        cron = _make_cron(thread_id="t-42")
+        cron.enabled = True
+        service = AsyncMock()
+        service.get_owned_cron.return_value = cron
+
+        async def deny(ctx: Any, value: Any) -> None:
+            if ctx.resource == denied_resource:
+                raise HTTPException(403, "denied")
+
+        with _patch_handle_event(side_effect=deny), pytest.raises(HTTPException) as exc:
+            await update_cron("cron-001", CronUpdate(enabled=True), User(identity="alice"), service, AsyncMock())
+
+        assert exc.value.status_code == 403
+        service.update_cron.assert_not_awaited()

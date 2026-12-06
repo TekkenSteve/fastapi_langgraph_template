@@ -27,6 +27,7 @@ from starlette.responses import JSONResponse
 from agent_server.config.graph_config import get_config_dir, load_auth_config
 from agent_server.config.settings import settings
 from agent_server.domain.errors import AgentProtocolError
+from agent_server.domain.user import SYSTEM_USER_ID
 
 logger = structlog.getLogger(__name__)
 
@@ -232,9 +233,6 @@ class LangGraphAuthBackend(AuthenticationBackend):
             credentials = AuthCredentials(permissions)
             user = LangGraphUser(cast("Auth.types.MinimalUserDict", user_data))  # isinstance-guarded above
 
-            logger.debug(f"Successfully authenticated user: {user.identity}")
-            return credentials, user
-
         except Auth.exceptions.HTTPException as e:
             logger.warning(f"Authentication failed: {e.detail}")
             raise AuthenticationError(e.detail) from e
@@ -242,6 +240,13 @@ class LangGraphAuthBackend(AuthenticationBackend):
         except Exception as e:
             logger.error(f"Unexpected error during authentication: {e}", exc_info=True)
             raise AuthenticationError("Authentication system error") from e
+
+        if user.identity == SYSTEM_USER_ID:
+            logger.error("Auth handler returned the reserved identity; rejecting the request", identity=SYSTEM_USER_ID)
+            raise AuthenticationError(f"Identity '{SYSTEM_USER_ID}' is reserved")
+
+        logger.debug(f"Successfully authenticated user: {user.identity}")
+        return credentials, user
 
 
 @functools.lru_cache(maxsize=1)

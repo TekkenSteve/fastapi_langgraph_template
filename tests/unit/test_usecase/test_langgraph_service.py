@@ -613,13 +613,10 @@ class TestLangGraphServiceConfigs:
         mock_user.display_name = "Test User"
 
         thread_id = "thread-456"
-        additional_config = {"custom": "value"}
-
-        result = create_thread_config(thread_id, mock_user, additional_config=additional_config)
+        result = create_thread_config(thread_id, mock_user)
 
         assert result["configurable"]["thread_id"] == thread_id
         assert result["configurable"]["user_id"] == "user-123"
-        assert result["custom"] == "value"
 
     def test_create_thread_config_no_additional(self):
         """Test creating thread config without additional config"""
@@ -648,12 +645,19 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config(run_id, thread_id, mock_user, additional_config=additional_config)
+            result = create_run_config(
+                run_id,
+                thread_id,
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                additional_config=additional_config,
+            )
 
         assert result["configurable"]["run_id"] == run_id
         assert result["configurable"]["thread_id"] == thread_id
         assert result["configurable"]["user_id"] == "user-123"
-        assert result["custom"] == "value"
+        assert result["configurable"]["custom"] == "value"
 
     def test_create_run_config_with_checkpoint(self):
         """Test creating run config with checkpoint"""
@@ -663,15 +667,23 @@ class TestLangGraphServiceConfigs:
 
         run_id = "run-789"
         thread_id = "thread-456"
-        checkpoint = {"checkpoint_key": "checkpoint_value"}
+        checkpoint = {"checkpoint_id": "cp-1", "checkpoint_key": "ignored"}
 
         with patch(
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config(run_id, thread_id, mock_user, checkpoint=checkpoint)
+            result = create_run_config(
+                run_id,
+                thread_id,
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                checkpoint=checkpoint,
+            )
 
-        assert result["configurable"]["checkpoint_key"] == "checkpoint_value"
+        assert result["configurable"]["checkpoint_id"] == "cp-1"
+        assert "checkpoint_key" not in result["configurable"]
 
     def test_create_run_config_ignores_client_thread_id_override(self):
         """A client-supplied configurable.thread_id must not redirect execution.
@@ -690,7 +702,14 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config("run-789", "thread-456", mock_user, additional_config=attacker_override)
+            result = create_run_config(
+                "run-789",
+                "thread-456",
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                additional_config=attacker_override,
+            )
 
         assert result["configurable"]["thread_id"] == "thread-456"
         assert result["configurable"]["run_id"] == "run-789"
@@ -711,7 +730,14 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config("run-789", "thread-456", mock_user, checkpoint=malicious_checkpoint)
+            result = create_run_config(
+                "run-789",
+                "thread-456",
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                checkpoint=malicious_checkpoint,
+            )
 
         assert result["configurable"]["thread_id"] == "thread-456"
         assert result["configurable"]["checkpoint_id"] == "cp-9"
@@ -746,7 +772,7 @@ class TestLangGraphServiceConfigs:
                 },
             ),
         ):
-            result = create_run_config(run_id, thread_id, mock_user)
+            result = create_run_config(run_id, thread_id, mock_user, assistant_id="asst-1", graph_id="agent")
 
         assert result["callbacks"] == mock_callbacks
         assert result["metadata"]["langfuse_session_id"] == thread_id
@@ -773,10 +799,17 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=mock_callbacks,
         ):
-            result = create_run_config(run_id, thread_id, mock_user, additional_config=additional_config)
+            result = create_run_config(
+                run_id,
+                thread_id,
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                additional_config=additional_config,
+            )
 
-        # Should have existing + tracing callbacks
-        assert len(result["callbacks"]) == 3
+        # Only server-created handlers can reach LangChain.
+        assert result["callbacks"] == mock_callbacks
         # Verify structure is correct (don't check exact objects due to Mock ID differences)
         assert "callbacks" in result
         assert isinstance(result["callbacks"], list)
@@ -797,7 +830,14 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=mock_callbacks,
         ):
-            result = create_run_config(run_id, thread_id, mock_user, additional_config=additional_config)
+            result = create_run_config(
+                run_id,
+                thread_id,
+                mock_user,
+                assistant_id="asst-1",
+                graph_id="agent",
+                additional_config=additional_config,
+            )
 
         assert result["callbacks"] == mock_callbacks
 
@@ -810,7 +850,7 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config(run_id, thread_id, None)
+            result = create_run_config(run_id, thread_id, None, assistant_id=None, graph_id="agent")
 
         assert result["configurable"]["run_id"] == run_id
         assert result["configurable"]["thread_id"] == thread_id
@@ -832,7 +872,7 @@ class TestLangGraphServiceConfigs:
             "agent_server.repo.graphs.langgraph_service.get_tracing_callbacks",
             return_value=[],
         ):
-            result = create_run_config(run_id, thread_id, mock_user)
+            result = create_run_config(run_id, thread_id, mock_user, assistant_id="asst-1", graph_id="agent")
 
         assert result["run_id"] == run_id
         assert result["configurable"]["run_id"] == run_id

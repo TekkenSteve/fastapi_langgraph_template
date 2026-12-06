@@ -1,7 +1,8 @@
 {
   "dependencies": ["./src/graphs", "./tests/e2e/graphs"],
   "graphs": {
-    "agent": "./tests/e2e/graphs/react_agent/graph.py:graph"
+    "agent": "./tests/e2e/graphs/react_agent/graph.py:graph",
+    "stress_test": "./tests/e2e/graphs/stress_test/graph.py:graph"
   },
   "auth": {
     "path": "./tests/e2e/graphs/jwt_mock_auth_example.py:auth"

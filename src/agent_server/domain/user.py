@@ -4,6 +4,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+# Shared assistants belong to this server-only identity, never an authenticated caller.
+SYSTEM_USER_ID = "system"
+
 
 class User(BaseModel):
     """User model that accepts any auth fields.

@@ -372,6 +372,78 @@ def test_cron_update_create_run_handler_sees_the_merged_run(monkeypatch: pytest.
     assert seen == [{**seen[0], "assistant_id": "agent", "input": {"q": 2}, "context": {"a": 1}, "thread_id": "t-1"}]
 
 
+@pytest.mark.parametrize("resource", ["assistants", "threads"])
+@pytest.mark.parametrize("body", [{"enabled": True}, {"input": {"q": 2}}])
+def test_cron_update_denied_target_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, resource: str, body: dict[str, Any]
+) -> None:
+    auth = Auth()
+
+    @auth.on
+    async def deny_target(ctx: Any, value: Any) -> bool:
+        return ctx.resource != resource
+
+    stored = SimpleNamespace(assistant_id="agent", thread_id="t-1", payload={"input": {"q": 1}}, enabled=True)
+    monkeypatch.setattr(CronService, "get_owned_cron", AsyncMock(return_value=stored))
+    update = AsyncMock()
+    monkeypatch.setattr(CronService, "update_cron", update)
+    app = _build_app(auth, monkeypatch)
+
+    with TestClient(app) as client:
+        response = client.patch("/runs/crons/cron-1", json=body)
+
+    assert response.status_code == 403
+    update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("resource", ["assistants", "threads"])
+def test_cron_update_on_target_hidden_by_read_filter_is_404(monkeypatch: pytest.MonkeyPatch, resource: str) -> None:
+    auth = Auth()
+
+    @auth.on
+    async def hide_target(ctx: Any, value: Any) -> dict[str, Any] | bool:
+        return {"team": "blue"} if ctx.resource == resource and ctx.action == "read" else True
+
+    stored = SimpleNamespace(assistant_id="agent", thread_id="t-1", payload={"input": {"q": 1}}, enabled=True)
+    monkeypatch.setattr(CronService, "get_owned_cron", AsyncMock(return_value=stored))
+    update = AsyncMock()
+    monkeypatch.setattr(CronService, "update_cron", update)
+    app = _build_app(auth, monkeypatch)
+    seen: list[Any] = []
+    app.dependency_overrides[get_session] = _recording_session(seen)
+
+    with TestClient(app) as client:
+        response = client.patch("/runs/crons/cron-1", json={"enabled": True})
+
+    assert response.status_code == 404
+    assert len(seen) == 1
+    assert "user_id" in str(seen[0])
+    assert "metadata" in str(seen[0])
+    update.assert_not_awaited()
+
+
+def test_cron_disable_only_remains_allowed_after_target_access_is_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth = Auth()
+    seen: list[tuple[str, str]] = []
+
+    @auth.on
+    async def deny_targets(ctx: Any, value: Any) -> bool:
+        seen.append((ctx.resource, ctx.action))
+        return ctx.resource == "crons"
+
+    stored = SimpleNamespace(assistant_id="agent", thread_id="t-1", payload={"input": {"q": 1}}, enabled=True)
+    monkeypatch.setattr(CronService, "get_owned_cron", AsyncMock(return_value=stored))
+    update = AsyncMock(side_effect=RuntimeError("stop after authorized update"))
+    monkeypatch.setattr(CronService, "update_cron", update)
+    app = _build_app(auth, monkeypatch)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        client.patch("/runs/crons/cron-1", json={"enabled": False})
+
+    assert seen == [("crons", "update")]
+    update.assert_awaited_once()
+
+
 def test_store_get_handler_receives_parsed_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     """GET must dispatch the parsed namespace list, not the raw dot-string.
 
@@ -637,6 +709,7 @@ def _hidden_rows(app: FastAPI, monkeypatch: pytest.MonkeyPatch, *targets: tuple[
 
 
 FILTERED_THREAD_ROUTES = [
+    ("POST", "/threads/t-1/state", {}),
     ("GET", "/threads/t-1/state", None),
     ("GET", "/threads/t-1/state/ckpt-1", None),
     ("POST", "/threads/t-1/state/checkpoint", {}),

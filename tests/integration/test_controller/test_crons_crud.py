@@ -193,8 +193,13 @@ class TestUpdateCron:
         request = mock_cron_service.update_cron.await_args.args[1]
         assert "end_time" in request.model_fields_set
         assert request.end_time is None
-        handler_payload = mock_handle.await_args.args[1]
-        assert handler_payload["end_time"] is None
+        update_calls = [
+            call
+            for call in mock_handle.await_args_list
+            if (call.args[0].resource, call.args[0].action) == ("crons", "update")
+        ]
+        assert len(update_calls) == 1
+        assert update_calls[0].args[1]["end_time"] is None
 
     def test_returns_404_when_not_found(self, client, mock_cron_service: AsyncMock) -> None:
         mock_cron_service.update_cron.side_effect = HTTPException(404, "Cron 'missing' not found")
