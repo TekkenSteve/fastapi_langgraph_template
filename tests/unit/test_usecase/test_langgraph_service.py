@@ -596,7 +596,8 @@ class TestLangGraphServiceContext:
             }
         }
 
-        result = inject_user_context(mock_user, base_config)
+        with patch("agent_server.repo.graphs.langgraph_service.auth_module_configured", return_value=True):
+            result = inject_user_context(mock_user, base_config)
 
         assert result["configurable"]["user_id"] == "real-user"
         assert result["configurable"]["user_display_name"] == "Real User"

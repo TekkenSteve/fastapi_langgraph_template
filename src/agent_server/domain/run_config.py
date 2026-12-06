@@ -9,13 +9,8 @@ from langchain_core.runnables.config import CONFIG_KEYS
 
 logger = structlog.get_logger(__name__)
 
-# Identity and routing keys the server pins; clients may not override them.
-#
-# ``user_id`` / ``user_display_name`` / ``langgraph_auth_user`` are the caller's
-# identity: skills, MCP connections and graph tools all resolve the *acting
-# user* from the run config, so a body-supplied value would let one tenant run
-# as another. ``thread_id`` / ``run_id`` route execution and identify the root
-# run.
+# Full reserved set for authenticated deployments. Without auth, only business
+# user shorthand is selectable; auth principals and routing always stay server-owned.
 SERVER_PINNED_IDENTITY_KEYS: frozenset[str] = frozenset(
     {"user_id", "user_display_name", "langgraph_auth_user", "langgraph_auth_user_id", "langgraph_auth_permissions"}
 )
@@ -25,12 +20,20 @@ SERVER_PINNED_CONFIG_KEYS: frozenset[str] = SERVER_PINNED_IDENTITY_KEYS | {
     "assistant_id",
     "graph_id",
 }
+USER_SHORTHAND_KEYS: frozenset[str] = frozenset({"user_id", "user_display_name"})
 CHECKPOINT_KEYS: frozenset[str] = frozenset({"checkpoint_id", "checkpoint_ns", "checkpoint_map"})
 _DROPPED_ROOT_KEYS: frozenset[str] = frozenset({"callbacks"})
 
 
-def sanitize_client_config(config: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Normalize client shorthand and remove server-owned keys, even without auth.
+def server_owned_config_keys(*, auth_configured: bool) -> frozenset[str]:
+    """Business user shorthand is client-selectable only without an auth module."""
+    return SERVER_PINNED_CONFIG_KEYS if auth_configured else SERVER_PINNED_CONFIG_KEYS - USER_SHORTHAND_KEYS
+
+
+def sanitize_client_config(
+    config: Mapping[str, Any] | None, *, server_owned: frozenset[str] = SERVER_PINNED_CONFIG_KEYS
+) -> dict[str, Any]:
+    """Normalize client shorthand and remove the supplied server-owned keys.
 
     Explicit configurable values win over root shorthand. JSON callbacks and
     LangGraph's internal configurable keys cannot be supplied by clients.
@@ -49,18 +52,18 @@ def sanitize_client_config(config: Mapping[str, Any] | None) -> dict[str, Any]:
         **(configurable or {}),
     }
     dropped = sorted(
-        {k for k in root if k in SERVER_PINNED_CONFIG_KEYS or k in _DROPPED_ROOT_KEYS}
-        | {k for k in configurable if k in SERVER_PINNED_CONFIG_KEYS or k.startswith("__")}
-        | {f"metadata.{k}" for k in metadata if k in SERVER_PINNED_CONFIG_KEYS}
+        {k for k in root if k in server_owned or k in _DROPPED_ROOT_KEYS}
+        | {k for k in configurable if k in server_owned or k.startswith("__")}
+        | {f"metadata.{k}" for k in metadata if k in server_owned}
     )
     if dropped:
         logger.warning("Dropped reserved keys from a client run config", keys=dropped)
-    sanitized = {k: v for k, v in root.items() if k not in SERVER_PINNED_CONFIG_KEYS and k not in _DROPPED_ROOT_KEYS}
+    sanitized = {k: v for k, v in root.items() if k not in server_owned and k not in _DROPPED_ROOT_KEYS}
     sanitized["configurable"] = {
-        k: v for k, v in configurable.items() if k not in SERVER_PINNED_CONFIG_KEYS and not k.startswith("__")
+        k: v for k, v in configurable.items() if k not in server_owned and not k.startswith("__")
     }
     if metadata:
-        sanitized["metadata"] = {k: v for k, v in metadata.items() if k not in SERVER_PINNED_CONFIG_KEYS}
+        sanitized["metadata"] = {k: v for k, v in metadata.items() if k not in server_owned}
     return sanitized
 
 

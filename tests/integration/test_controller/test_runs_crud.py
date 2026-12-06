@@ -1138,7 +1138,9 @@ class TestRunConfigIdentityPinning:
     """The caller's identity is server-authoritative: a body-supplied config cannot claim another user."""
 
     @staticmethod
-    def _create_run(config: dict[str, Any], context: dict[str, Any] | None = None) -> tuple[Any, MagicMock]:
+    def _create_run(
+        config: dict[str, Any], context: dict[str, Any] | None = None, *, auth_configured: bool = True
+    ) -> tuple[Any, MagicMock]:
         app = create_test_app(include_runs=True, include_threads=False)
         thread = _thread_row()
         assistant = _assistant_row()
@@ -1165,6 +1167,9 @@ class TestRunConfigIdentityPinning:
 
         with (
             patch("agent_server.usecase.execution.run_preparation.executor", mock_executor),
+            patch(
+                "agent_server.usecase.execution.run_preparation.auth_module_configured", return_value=auth_configured
+            ),
             patch("agent_server.usecase.execution.run_preparation.get_langgraph_service") as mock_service,
         ):
             mock_service.return_value.list_graphs.return_value = ["test-graph"]
@@ -1178,6 +1183,29 @@ class TestRunConfigIdentityPinning:
                 },
             )
         return resp, mock_executor
+
+    def test_no_auth_keeps_business_user_but_not_auth_or_routing_keys(self) -> None:
+        resp, mock_executor = self._create_run(
+            {
+                "user_id": "root-user",
+                "configurable": {
+                    "user_id": "business-user",
+                    "user_display_name": "Business User",
+                    "langgraph_auth_user_id": "victim",
+                    "thread_id": "foreign-thread",
+                },
+            },
+            auth_configured=False,
+        )
+        assert resp.status_code == 200, resp.text
+        job = mock_executor.submit.await_args.args[0]
+        assert job.user.identity == "test-user"
+        assert job.execution.config["configurable"] == {
+            "user_id": "business-user",
+            "user_display_name": "Business User",
+        }
+        # Context remains separate from selectable graph config identity.
+        assert "user_id" not in job.execution.context
 
     def test_client_identity_keys_never_reach_the_job(self) -> None:
         resp, mock_executor = self._create_run(

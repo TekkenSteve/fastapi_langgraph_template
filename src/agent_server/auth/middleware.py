@@ -275,6 +275,12 @@ def get_auth_backend() -> AuthenticationBackend:
     return backend
 
 
+def auth_module_configured() -> bool:
+    """Whether a real auth module is loaded, independent of AUTH_TYPE and user flags."""
+    backend = get_auth_backend()
+    return isinstance(backend, LangGraphAuthBackend) and backend.auth_instance is not None
+
+
 def on_auth_error(conn: HTTPConnection, exc: AuthenticationError) -> JSONResponse:
     """
     Handle authentication errors in Agent Protocol format.

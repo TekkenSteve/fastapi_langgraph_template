@@ -26,12 +26,15 @@ from langgraph.graph import StateGraph
 from langgraph.pregel import Pregel
 from langgraph_sdk.auth.types import BaseUser
 
+from agent_server.auth.middleware import auth_module_configured
 from agent_server.config.constants import ASSISTANT_NAMESPACE_UUID
 from agent_server.config.graph_config import GraphRegistryEntry, parse_graph_entry
 from agent_server.domain.run_config import (
     SERVER_PINNED_IDENTITY_KEYS,
+    USER_SHORTHAND_KEYS,
     checkpoint_coordinates,
     sanitize_client_config,
+    server_owned_config_keys,
 )
 from agent_server.domain.user import SYSTEM_USER_ID, User
 from agent_server.infra.observability.base import (
@@ -695,17 +698,20 @@ def get_langgraph_service() -> LangGraphService:
 
 
 def inject_user_context(user: User | BaseUser | None, base_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Overwrite all acting-user keys with the server identity, including in no-auth mode."""
+    """Pin auth identity; preserve business user shorthand only without an auth module."""
     config: dict[str, Any] = (base_config or {}).copy()
-    configurable = {k: v for k, v in config.get("configurable", {}).items() if k not in SERVER_PINNED_IDENTITY_KEYS}
+    pinned = SERVER_PINNED_IDENTITY_KEYS
+    if not auth_module_configured():
+        pinned = pinned - USER_SHORTHAND_KEYS
+    configurable = {k: v for k, v in config.get("configurable", {}).items() if k not in pinned}
     if user:
         configurable.update(
-            user_id=user.identity,
-            user_display_name=getattr(user, "display_name", None) or user.identity,
             langgraph_auth_user=user,
             langgraph_auth_user_id=user.identity,
             langgraph_auth_permissions=getattr(user, "permissions", None) or [],
         )
+        configurable.setdefault("user_id", user.identity)
+        configurable.setdefault("user_display_name", getattr(user, "display_name", None) or user.identity)
     config["configurable"] = configurable
     return config
 
@@ -728,7 +734,9 @@ def create_run_config(
     checkpoint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize client config, apply checkpoint coordinates, then pin server authority."""
-    cfg = sanitize_client_config(additional_config)
+    cfg = sanitize_client_config(
+        additional_config, server_owned=server_owned_config_keys(auth_configured=auth_module_configured())
+    )
     cfg["configurable"].update(checkpoint_coordinates(checkpoint))
     cfg = inject_user_context(user, cfg)
     cfg["configurable"].update(thread_id=thread_id, run_id=run_id, assistant_id=assistant_id, graph_id=graph_id)

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_server.auth.filters import build_metadata_filter
 from agent_server.auth.handlers import build_auth_context, handle_event
+from agent_server.auth.middleware import auth_module_configured
 from agent_server.auth.scope import ensure_thread_visible, scalar_in_session
 from agent_server.config.graph_config import load_checkpointer_config
 from agent_server.config.settings import settings
@@ -27,6 +28,7 @@ from agent_server.domain.assistant_ids import resolve_assistant_id
 from agent_server.domain.run_config import (
     SERVER_PINNED_IDENTITY_KEYS,
     sanitize_client_config,
+    server_owned_config_keys,
     strip_pinned_config_keys,
 )
 from agent_server.domain.runs import Durability
@@ -350,8 +352,9 @@ async def _prepare_run(
     available_graphs = langgraph_service.list_graphs()
     resolved_assistant_id = resolve_assistant_id(requested_id, available_graphs)
 
+    server_owned = server_owned_config_keys(auth_configured=auth_module_configured())
     try:
-        config = sanitize_client_config(request.config)
+        config = sanitize_client_config(request.config, server_owned=server_owned)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     context = strip_pinned_config_keys(request.context or {}, keys=SERVER_PINNED_IDENTITY_KEYS)
@@ -369,7 +372,7 @@ async def _prepare_run(
         raise HTTPException(404, f"Assistant '{request.assistant_id}' not found")
 
     try:
-        config = sanitize_client_config(_merge_jsonb(assistant.config, config))
+        config = sanitize_client_config(_merge_jsonb(assistant.config, config), server_owned=server_owned)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     context = strip_pinned_config_keys(_merge_jsonb(assistant.context, context), keys=SERVER_PINNED_IDENTITY_KEYS)

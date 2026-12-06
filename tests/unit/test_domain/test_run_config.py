@@ -81,10 +81,11 @@ def test_checkpoint_is_coordinates_only() -> None:
 
 
 @pytest.mark.parametrize("identity", ["anonymous", "authenticated"])
-def test_server_identity_survives_langgraph_normalization_in_all_auth_modes(identity: str) -> None:
+def test_loaded_auth_pins_identity_even_for_anonymous_named_users(identity: str) -> None:
     user = User(identity=identity, display_name="Server User", permissions=["read"])
     malicious = dict.fromkeys(SERVER_PINNED_CONFIG_KEYS, "victim")
     with (
+        patch("agent_server.repo.graphs.langgraph_service.auth_module_configured", return_value=True),
         patch("agent_server.repo.graphs.langgraph_service.get_tracing_callbacks", return_value=[]),
         patch("agent_server.repo.graphs.langgraph_service.get_tracing_metadata", return_value={}),
     ):
@@ -114,6 +115,7 @@ def test_server_identity_survives_langgraph_normalization_in_all_auth_modes(iden
 
 def test_checkpoint_coordinates_override_client_config_but_not_server_keys() -> None:
     with (
+        patch("agent_server.repo.graphs.langgraph_service.auth_module_configured", return_value=True),
         patch("agent_server.repo.graphs.langgraph_service.get_tracing_callbacks", return_value=[]),
         patch("agent_server.repo.graphs.langgraph_service.get_tracing_metadata", return_value={}),
     ):
@@ -134,5 +136,6 @@ def test_checkpoint_coordinates_override_client_config_but_not_server_keys() -> 
 def test_absent_server_user_cannot_preserve_a_client_identity_or_mutate_source() -> None:
     source = {"configurable": {**dict.fromkeys(SERVER_PINNED_IDENTITY_KEYS, "victim"), "custom": 1}}
     original = deepcopy(source)
-    assert inject_user_context(None, source) == {"configurable": {"custom": 1}}
+    with patch("agent_server.repo.graphs.langgraph_service.auth_module_configured", return_value=True):
+        assert inject_user_context(None, source) == {"configurable": {"custom": 1}}
     assert source == original

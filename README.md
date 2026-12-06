@@ -124,7 +124,11 @@ The shared-assistant owner identity `system` is reserved: an authentication hand
 
 ### Run configuration isolation
 
-Client root shorthand is normalized into `configurable`; explicit configurable values take precedence. Checkpoint objects contribute only `checkpoint_id`, `checkpoint_ns`, and `checkpoint_map`. The server applies routing and identity keys last, and strips reserved keys from client config metadata as well. JSON `callbacks` are discarded. Unlike templates that allow identity selection in no-auth mode, this project always pins the acting user—even for anonymous callers—because skills and MCP credentials depend on that identity.
+Client root shorthand is normalized into `configurable`; explicit configurable values take precedence. Checkpoint objects contribute only `checkpoint_id`, `checkpoint_ns`, and `checkpoint_map`. The server applies routing and authentication keys last, and strips reserved keys from client config metadata as well. JSON `callbacks` are discarded.
+
+When **no auth module is loaded**, clients may supply `config.configurable.user_id` and `user_display_name` (or root shorthand) for graph business logic, such as template memory namespaces. Omitted values default to the anonymous caller. When an auth module is loaded—even with `AUTH_TYPE=noop` or a handler returning `is_authenticated=False`—these values are pinned to its caller identity. This switch is based on the loaded auth module, not a client-controlled user flag.
+
+Client-selected business user IDs are **not authentication**: thread/run ownership, `langgraph_auth_*`, hub skills, and MCP credential authorization still use the server caller (`anonymous` in no-auth mode). Do not expose an unauthenticated deployment that uses selectable IDs as private-data namespaces to untrusted callers.
 
 ### Cron scheduling reliability
 
