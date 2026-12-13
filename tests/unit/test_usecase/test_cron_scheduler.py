@@ -64,6 +64,11 @@ class TestBuildRunCreate:
         assert run_create.durability is None
         assert run_create.checkpoint_during is None
 
+    def test_forwards_stream_resumable(self) -> None:
+        cron = _make_cron_orm(payload={"input": {"msg": "tick"}, "stream_resumable": True})
+
+        assert _build_run_create(cron).stream_resumable is True
+
 
 # ---------------------------------------------------------------------------
 # Lifecycle: start / stop

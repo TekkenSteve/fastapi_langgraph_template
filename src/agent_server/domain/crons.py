@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agent_server.config.settings import settings
-from agent_server.domain.runs import Durability
+from agent_server.domain.runs import Durability, warn_unknown_keys
 
 # Field length caps. Keep these conservative; cron metadata is small by nature.
 _SCHEDULE_MAX_LEN = 256
@@ -68,8 +68,14 @@ class CronCreate(BaseModel):
     timezone: str | None = Field(None, max_length=_TIMEZONE_MAX_LEN)
     durability: Durability | None = None
     checkpoint_during: bool | None = None
-    # NOTE: stream_resumable is NOT exposed here because RunCreate has no matching
-    # field yet. Accepting it silently drops the value at firing time.
+    # Changes nothing: stream replay is always on. See RunCreate.stream_resumable.
+    stream_resumable: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_on_unknown_keys(cls, data: Any) -> Any:
+        warn_unknown_keys(cls, data)
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> "CronCreate":
@@ -127,7 +133,13 @@ class CronUpdate(BaseModel):
     stream_subgraphs: bool | None = None
     timezone: str | None = Field(None, max_length=_TIMEZONE_MAX_LEN)
     durability: Durability | None = None
-    # See CronCreate: stream_resumable omitted until RunCreate gains a matching field.
+    stream_resumable: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_on_unknown_keys(cls, data: Any) -> Any:
+        warn_unknown_keys(cls, data)
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> "CronUpdate":
