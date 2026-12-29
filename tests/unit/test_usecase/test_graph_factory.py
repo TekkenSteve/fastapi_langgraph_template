@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from agent_server.repo.graphs.graph_factory import (
     _FACTORY_CONTEXT_TYPES,
     _FACTORY_KWARGS,
+    ContextValidationError,
     _classify_factory,
     _extract_context_type,
     _is_runtime_annotation,
@@ -31,6 +32,8 @@ from agent_server.repo.graphs.graph_factory import (
     invoke_factory,
     is_factory,
     is_for_execution,
+    restrict_to_declared_context,
+    validate_context,
 )
 
 # ---------------------------------------------------------------------------
@@ -654,23 +657,37 @@ class TestCoerceContext:
         assert result.name == "test"
         assert result.value == 42
 
-    def test_pydantic_validation_error_falls_back(self) -> None:
-        """Invalid data for Pydantic model → graceful fallback to raw dict."""
+    def test_pydantic_validation_error_raises(self) -> None:
+        """Invalid data for Pydantic model raises ContextValidationError."""
         _FACTORY_CONTEXT_TYPES["g"] = _PydanticCtx
         ctx = {"wrong_field": "nope"}
 
-        result = coerce_context(ctx, "g")
+        with pytest.raises(ContextValidationError) as exc_info:
+            coerce_context(ctx, "g")
+        assert exc_info.value.graph_id == "g"
+        assert exc_info.value.context_type is _PydanticCtx
+        assert any(e["loc"][0] == "context" for e in exc_info.value.errors)
 
-        assert result is ctx  # raw dict fallback
-
-    def test_dataclass_missing_field_falls_back(self) -> None:
-        """Missing fields for dataclass → graceful fallback to raw dict."""
+    def test_dataclass_missing_field_raises(self) -> None:
+        """Missing fields for dataclass raises ContextValidationError."""
         _FACTORY_CONTEXT_TYPES["g"] = _DataclassCtx
         ctx = {"name": "test"}  # missing 'value'
 
-        result = coerce_context(ctx, "g")
+        with pytest.raises(ContextValidationError):
+            coerce_context(ctx, "g")
 
-        assert result is ctx  # raw dict fallback
+    def test_validate_context_accepts_valid_and_rejects_invalid(self) -> None:
+        _FACTORY_CONTEXT_TYPES["g"] = _PydanticCtx
+        validate_context({"name": "ok", "value": 1}, "g")
+        with pytest.raises(ContextValidationError):
+            validate_context({"name": "ok", "value": "not-an-int"}, "g")
+
+    def test_restrict_to_declared_context_drops_extra_keys(self) -> None:
+        _FACTORY_CONTEXT_TYPES["g"] = _PydanticCtx
+        assert restrict_to_declared_context({"name": "a", "value": 1, "thread_id": "t1"}, "g") == {
+            "name": "a",
+            "value": 1,
+        }
 
 
 # ---------------------------------------------------------------------------

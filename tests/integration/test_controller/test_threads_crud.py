@@ -572,11 +572,17 @@ class TestSearchThreads:
         data = resp.json()
         assert isinstance(data, list)
 
-    def test_search_rejects_an_unsupported_select_projection(self, client):
-        """A non-null select must fail closed: returning 200 with the default
-        shape would tell the client the projection it asked for happened."""
-        resp = client.post("/threads/search", json={"select": ["thread_id"]})
-        assert resp.status_code == 422
+    def test_search_select_projection_returns_only_selected_fields(self, client):
+        resp = client.post("/threads/search", json={"select": ["thread_id", "status"]})
+        assert resp.status_code == 200
+        rows = resp.json()
+        assert len(rows) == 3
+        assert all(set(row) == {"thread_id", "status"} for row in rows)
+
+    def test_search_rejects_disallowed_select_fields(self, client):
+        for field in ("config", "context", "user_id"):
+            resp = client.post("/threads/search", json={"select": [field]})
+            assert resp.status_code == 422
 
     def test_search_accepts_a_null_select(self, client):
         resp = client.post("/threads/search", json={"select": None})
@@ -1281,6 +1287,7 @@ class TestUpdateThread:
             async def execute(self, stmt, *args, **kwargs):
                 # The merge happens in the database; stand in for it.
                 apply_thread_metadata_merge(stmt, thread)
+                return MagicMock(scalar_one_or_none=Mock(return_value=thread.thread_id))
 
             async def commit(self):
                 pass
@@ -1320,6 +1327,7 @@ class TestUpdateThread:
 
             async def execute(self, stmt, *args, **kwargs):
                 apply_thread_metadata_merge(stmt, thread)
+                return MagicMock(scalar_one_or_none=Mock(return_value=thread.thread_id))
 
             async def commit(self):
                 pass
@@ -1364,6 +1372,7 @@ class TestUpdateThread:
 
             async def execute(self, stmt, *args, **kwargs):
                 apply_thread_metadata_merge(stmt, thread)
+                return MagicMock(scalar_one_or_none=Mock(return_value=thread.thread_id))
 
             async def commit(self):
                 pass

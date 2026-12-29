@@ -57,9 +57,16 @@ def isolated_module_reload(tmp_path, monkeypatch):
 
     # Restore replaced modules too: reload_main_module swaps in fresh
     # agent_server.config.graph_config/main objects that would leak into later tests.
+    # Also re-bind the attribute on the parent package: Python sets parent.<child>
+    # during re-import, so restoring sys.modules alone leaves `from parent import child`
+    # pointing at the discarded module object.
     for mod, module in original_modules.items():
         if sys.modules.get(mod) is not module:
             sys.modules[mod] = module
+            parent_name, _, child_name = mod.rpartition(".")
+            parent = sys.modules.get(parent_name)
+            if parent is not None and getattr(parent, child_name, None) is not module:
+                setattr(parent, child_name, module)
 
 
 def reload_main_module() -> types.ModuleType:

@@ -97,3 +97,34 @@ class TestBuildMetadataFilter:
         with pytest.raises(HTTPException) as exc:
             build_metadata_filter(COL, deep)
         assert exc.value.status_code == 500
+
+    def test_column_filters_route_graph_id_name_and_status(self) -> None:
+        from agent_server.repo.orm import Thread as ThreadORM
+
+        sql, params = _sql({"graph_id": "agent-v2", "name": {"$eq": "Helper"}})
+        assert "assistant.graph_id =" in sql
+        assert "assistant.name =" in sql
+        assert "agent-v2" in params.values()
+        assert "Helper" in params.values()
+
+        t_clause = build_metadata_filter(ThreadORM.metadata_json, {"status": "idle"})
+        assert t_clause is not None
+        t_compiled = t_clause.compile(dialect=postgresql.dialect())
+        assert "thread.status =" in str(t_compiled)
+        assert "idle" in t_compiled.params.values()
+
+    def test_metadata_envelope_reaches_shadowed_key_and_rejects_empty(self) -> None:
+        sql, params = _sql({"$or": [{"name": "a"}, {"metadata": {"name": "b"}}]})
+        assert "assistant.name =" in sql
+        assert "assistant.metadata @>" in sql
+        assert {"name": "b"} in params.values()
+
+        with pytest.raises(HTTPException) as exc:
+            build_metadata_filter(COL, {"metadata": {}})
+        assert exc.value.status_code == 500
+
+    @pytest.mark.parametrize("bad_col", [{"graph_id": {"$contains": "a"}}, {"graph_id": 123}])
+    def test_column_filter_rejects_contains_and_non_string(self, bad_col: dict) -> None:
+        with pytest.raises(HTTPException) as exc:
+            build_metadata_filter(COL, bad_col)
+        assert exc.value.status_code == 500

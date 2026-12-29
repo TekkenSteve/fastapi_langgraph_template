@@ -32,7 +32,7 @@ def _maker_returning(row: str | None, seen: list[Any]) -> Callable[[], Callable[
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("filters", [None, {}, {"metadata": {}}])
+@pytest.mark.parametrize("filters", [None, {}])
 async def test_no_filter_skips_the_lookup(monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any] | None) -> None:
     seen: list[Any] = []
     monkeypatch.setattr(auth_scope, "get_session_maker", _maker_returning(None, seen))

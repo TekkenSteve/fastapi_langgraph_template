@@ -7,12 +7,15 @@ from typing import Any
 import structlog
 
 from agent_server.domain import Run
+from agent_server.domain.enums import TERMINAL_RUN_STATUSES
 from agent_server.infra import extract_event_sequence
-from agent_server.infra.sse import create_error_event
+from agent_server.infra.sse import create_end_event, create_error_event
 from agent_server.usecase.streaming.broker import broker_manager
 from agent_server.usecase.streaming.event_converter import EventConverter
 
 logger = structlog.getLogger(__name__)
+
+_FINISHED_RUN_EVENT_GRACE_SECS = 5.0
 
 
 class StreamingService:
@@ -142,17 +145,32 @@ class StreamingService:
         """Stream live events from broker."""
         run_id = run.run_id
         broker = broker_manager.get_broker(run_id)
+        terminal = run.status in TERMINAL_RUN_STATUSES
 
-        # If run is in a terminal state and broker is either missing or finished,
-        # there are no live events to stream. Using get_broker (not get_or_create)
-        # avoids creating a blank broker that would hang forever in aiter().
-        if run.status in ["success", "error", "interrupted"] and (broker is None or broker.is_finished()):
+        if terminal and (broker is None or broker.is_finished()):
             return
 
         if broker is None:
             broker = broker_manager.get_or_create_broker(run_id)
 
-        async for event_id, raw_event in broker.aiter():
+        events = aiter(broker.aiter())
+        while True:
+            try:
+                # A finished run's last events can still be in flight right after its commit, but the
+                # broker replay created for it may never end, so only wait briefly between events.
+                if terminal:
+                    event_id, raw_event = await asyncio.wait_for(anext(events), _FINISHED_RUN_EVENT_GRACE_SECS)
+                else:
+                    event_id, raw_event = await anext(events)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                if not terminal:
+                    raise
+                logger.debug("No more events for finished run", run_id=run_id)
+                yield create_end_event(status=run.status)
+                return
+
             # Skip duplicates that were already replayed
             current_sequence = extract_event_sequence(event_id)
             if current_sequence <= last_sent_sequence:

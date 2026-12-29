@@ -589,13 +589,11 @@ class TestGetGraphWithContext:
         assert received_runtime.context is ctx
 
     @pytest.mark.asyncio
-    async def test_invalid_context_falls_back_to_raw_dict(self) -> None:
-        """Factory with ServerRuntime[_TestRequiredConfig] + invalid context → fallback."""
-        received_runtime = None
+    async def test_invalid_context_raises_validation_error(self) -> None:
+        """Factory with ServerRuntime[_TestRequiredConfig] + invalid context raises ContextValidationError."""
+        from agent_server.repo.graphs.graph_factory import ContextValidationError
 
         def factory(runtime: ServerRuntime[_TestRequiredConfig]) -> Mock:
-            nonlocal received_runtime
-            received_runtime = runtime
             g = Mock(spec=Pregel)
             g.copy = Mock(return_value=g)
             return g
@@ -610,16 +608,13 @@ class TestGetGraphWithContext:
             mock_db.get_checkpointer = Mock(return_value=Mock())
             mock_db.get_store = Mock(return_value=Mock())
 
-            async with service.get_graph(
-                "fallback",
-                access_context="threads.create_run",
-                context=invalid_ctx,
-            ) as _graph:
-                pass
-
-        assert isinstance(received_runtime, _ExecutionRuntime)
-        # Should fall back to raw dict, not crash
-        assert received_runtime.context is invalid_ctx
+            with pytest.raises(ContextValidationError):
+                async with service.get_graph(
+                    "fallback",
+                    access_context="threads.create_run",
+                    context=invalid_ctx,
+                ) as _graph:
+                    pass
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from agent_server.config import graph_config as graph_config_module
 from agent_server.config.graph_config import (
+    get_extensions,
     load_checkpointer_config,
     load_http_config,
     load_store_config,
@@ -251,3 +253,50 @@ class TestGraphEntryParsing:
     def test_invalid_entries_fail_loudly(self, raw: object, message: str) -> None:
         with pytest.raises(ValueError, match=message):
             parse_graph_entry("broken", raw)
+
+
+@pytest.fixture
+def logged_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Warnings the config module logs; structlog output does not reach caplog."""
+    recorded: list[str] = []
+    monkeypatch.setattr(graph_config_module.logger, "warning", lambda event, *args, **kwargs: recorded.append(event))
+    return recorded
+
+
+def test_get_extensions_returns_empty_dict_when_no_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert get_extensions() == {}
+
+
+def test_get_extensions_returns_empty_dict_when_section_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, logged_warnings: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "langgraph.json").write_text(json.dumps({"graphs": {"agent": "./graph.py:graph"}}))
+
+    assert get_extensions() == {}
+    assert logged_warnings == []
+
+
+def test_get_extensions_returns_dict_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, logged_warnings: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contents = {"feature": True, "nested": {"list": [1, {"x": None}]}}
+    (tmp_path / "langgraph.json").write_text(json.dumps({"graphs": {}, "extensions": contents}))
+
+    assert get_extensions() == contents
+    assert logged_warnings == []
+
+
+@pytest.mark.parametrize("value", [None, ["a", "b"], "my_app", 42, True])
+def test_get_extensions_warns_and_returns_empty_dict_when_section_not_an_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, logged_warnings: list[str], value: object
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "langgraph.json").write_text(json.dumps({"extensions": value}))
+
+    assert get_extensions() == {}
+    assert len(logged_warnings) == 1
+    assert "not a JSON object" in logged_warnings[0]

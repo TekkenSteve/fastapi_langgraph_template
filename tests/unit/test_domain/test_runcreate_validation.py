@@ -209,6 +209,18 @@ class TestRunCreateAfterSeconds:
             RunCreate(assistant_id="agent", input={"x": 1}, after_seconds=-1)
 
 
+class TestRunCreateStrictResume:
+    """strict_resume is not implemented yet: true returns 422, false/None are accepted."""
+
+    @pytest.mark.parametrize("value", [None, False])
+    def test_accepts_unset_or_false(self, value: bool | None) -> None:
+        assert RunCreate(assistant_id="agent", input={"x": 1}, strict_resume=value).strict_resume is value
+
+    def test_rejects_true(self) -> None:
+        with pytest.raises(ValidationError, match="strict_resume is not supported"):
+            RunCreate(assistant_id="agent", input={"x": 1}, strict_resume=True)
+
+
 class TestRunCreateInertSdkFields:
     """SDK fields that change nothing here; docs/feature-support.mdx lists each with the reason."""
 

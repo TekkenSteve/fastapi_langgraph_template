@@ -25,6 +25,7 @@ from agent_server.config.graph_config import load_checkpointer_config
 from agent_server.config.settings import settings
 from agent_server.domain import Run, RunCreate, User
 from agent_server.domain.assistant_ids import resolve_assistant_id
+from agent_server.domain.errors import DetailedHTTPException
 from agent_server.domain.run_config import (
     SERVER_PINNED_IDENTITY_KEYS,
     sanitize_client_config,
@@ -33,6 +34,11 @@ from agent_server.domain.run_config import (
 )
 from agent_server.domain.runs import Durability
 from agent_server.domain.user import SYSTEM_USER_ID
+from agent_server.repo.graphs.graph_factory import (
+    ContextValidationError,
+    restrict_to_declared_context,
+    validate_context,
+)
 from agent_server.repo.graphs.langgraph_service import get_langgraph_service
 from agent_server.repo.jsonb import jsonb_patch, jsonb_shallow_merge
 from agent_server.repo.orm import Assistant as AssistantORM
@@ -224,6 +230,27 @@ async def update_thread_metadata(
         raise HTTPException(404, f"Thread '{thread_id}' not found")
 
 
+def _format_context_errors(graph_id: str, errors: list[dict[str, Any]]) -> str:
+    """One-line 422 message naming each field that failed validation."""
+    parts = [f"{'.'.join(str(p) for p in entry['loc'])}: {entry['msg']}" for entry in errors]
+    return f"Invalid context for graph '{graph_id}': " + "; ".join(parts)
+
+
+def _validate_context_against_graph(context: dict[str, Any], graph_id: str) -> None:
+    """Reject a context that is not the graph's declared ``ServerRuntime[T]`` type.
+
+    Runs before anything is persisted or enqueued, so it fails as a 422 rather than as a failed run.
+    """
+    try:
+        validate_context(context, graph_id)
+    except ContextValidationError as exc:
+        raise DetailedHTTPException(
+            422,
+            detail=_format_context_errors(graph_id, exc.errors),
+            details={"errors": exc.errors},
+        ) from exc
+
+
 def _resolve_checkpoint(request: RunCreate) -> dict[str, Any] | None:
     """Fold the top-level ``checkpoint_id`` into ``checkpoint``; ``checkpoint`` keys win."""
     if request.checkpoint_id is None:
@@ -362,7 +389,8 @@ async def _prepare_run(
     context = strip_pinned_config_keys(request.context or {}, keys=SERVER_PINNED_IDENTITY_KEYS)
     configurable = config["configurable"]
 
-    if not context:
+    context_from_configurable = not context
+    if context_from_configurable:
         context = configurable.copy()
 
     assistant_stmt = select(AssistantORM).where(
@@ -377,12 +405,16 @@ async def _prepare_run(
         config = sanitize_client_config(_merge_jsonb(assistant.config, config), server_owned=server_owned)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if context_from_configurable:
+        context = restrict_to_declared_context(context, assistant.graph_id)
     context = strip_pinned_config_keys(_merge_jsonb(assistant.context, context), keys=SERVER_PINNED_IDENTITY_KEYS)
 
     # Validate the assistant's graph exists
     available_graphs = langgraph_service.list_graphs()
     if assistant.graph_id not in available_graphs:
         raise HTTPException(404, f"Graph '{assistant.graph_id}' not found for assistant")
+
+    _validate_context_against_graph(context, assistant.graph_id)
 
     # Mark thread as busy and update metadata
     await update_thread_metadata(

@@ -150,6 +150,7 @@ class TestExecuteRunCancelledError:
             error="Job exceeded maximum execution time",
             error_type="TimeoutError",
             webhook_job=_make_job(),
+            thread_values=None,
         )
         mock_streaming.signal_run_error.assert_awaited_once_with(
             "run-1",

@@ -30,8 +30,7 @@ from agent_server.auth.registry import is_self_dispatching, lookup_route_auth
 from agent_server.auth.scope import ensure_thread_visible
 from agent_server.domain.user import User
 
-# Update handlers edit request metadata rather than constrain resource visibility.
-FILTERED_THREAD_ACTIONS: frozenset[str] = frozenset({"read", "search", "delete"})
+FILTERED_THREAD_ACTIONS: frozenset[str] = frozenset({"read", "search", "update", "delete"})
 
 logger = structlog.getLogger(__name__)
 

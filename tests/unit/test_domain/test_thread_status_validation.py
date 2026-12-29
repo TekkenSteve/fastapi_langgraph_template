@@ -86,12 +86,17 @@ class TestThreadSearchRequestStatusValidation:
 
 
 class TestThreadSearchSelectValidation:
-    """ThreadSearchRequest must not silently ignore a projection we never apply."""
+    """ThreadSearchRequest validates select fields and extract paths."""
 
-    def test_search_rejects_a_select_projection(self):
-        with pytest.raises(ValueError, match="select projection is not supported"):
-            ThreadSearchRequest(select=["thread_id"])
+    def test_search_accepts_valid_select_fields(self):
+        req = ThreadSearchRequest(select=["thread_id", "status", "thread_id"])
+        assert req.select == ["thread_id", "status"]
 
-    def test_search_accepts_absent_or_null_select(self):
+    def test_search_rejects_unknown_select_field(self):
+        with pytest.raises(ValueError):
+            ThreadSearchRequest(select=["user_id"])  # type: ignore[list-item]
+
+    def test_search_accepts_absent_or_null_or_empty_select(self):
         assert ThreadSearchRequest().select is None
         assert ThreadSearchRequest(select=None).select is None
+        assert ThreadSearchRequest(select=[]).select is None

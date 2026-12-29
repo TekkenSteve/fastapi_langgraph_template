@@ -22,6 +22,7 @@ from redis import RedisError
 from sqlalchemy import select, update
 
 from agent_server.config.settings import settings
+from agent_server.domain.enums import TERMINAL_RUN_STATUSES
 from agent_server.infra.observability.span_enrichment import (
     merge_run_metadata,
     prepare_run_otel_trace,
@@ -46,8 +47,6 @@ _TIMEOUT_ERROR = "Job exceeded maximum execution time"
 
 logger = structlog.getLogger(__name__)
 
-# Terminal run states (kept local to avoid circular import with run_waiters -> executor)
-_TERMINAL_STATUSES = frozenset({"success", "error", "interrupted"})
 _RUN_ID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -607,7 +606,7 @@ async def _is_run_terminal(run_id: str) -> bool:
         run_orm = await session.scalar(select(RunORM).where(RunORM.run_id == run_id))
         if run_orm is None:
             return True
-        return run_orm.status in _TERMINAL_STATUSES
+        return run_orm.status in TERMINAL_RUN_STATUSES
 
 
 def _restore_trace_context(run_id: str, job: RunJob, trace: dict[str, str]) -> None:

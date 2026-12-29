@@ -123,6 +123,18 @@ class TestKeyCollisionWarning:
         assert result == {"a": "second"}
         assert any(event == "jsonb_strip_key_collision" for event, _ in calls)
 
+    def test_wide_collisions_and_depth_overflow_log_once_per_bind(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from agent_server.repo import orm
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(orm._logger, "warning", lambda event, **kw: calls.append((event, kw)))
+        payload: dict[str, Any] = {"k\x00": 1, "k": 2, "k\x00\x00": 3}
+        result = orm._strip_null_bytes(payload)
+        assert result == {"k": 3}
+        collision_logs = [kw for event, kw in calls if event == "jsonb_strip_key_collision"]
+        assert len(collision_logs) == 1
+        assert collision_logs[0]["collisions"] == 2
+
     def test_no_collision_no_warning(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from agent_server.repo import orm
 

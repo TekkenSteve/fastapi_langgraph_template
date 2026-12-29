@@ -33,6 +33,7 @@ from agent_server.config.graph_config import (
     load_http_config,
 )
 from agent_server.config.settings import settings
+from agent_server.controller.http.mcp_adapter import mcp_lifespan, mount_mcp
 from agent_server.controller.http.middleware import (
     ContentTypeFixMiddleware,
     RequestSizeLimitMiddleware,
@@ -181,7 +182,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     "Cannot connect to Redis. "
                     "Set REDIS_BROKER_ENABLED=false for single-instance mode without Redis, "
                     "or ensure Redis is running at REDIS_URL.",
-                    redis_url=settings.redis.REDIS_URL,
+                    redis_url=settings.redis.redacted_url,
                     error=str(e),
                 )
                 raise
@@ -221,7 +222,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await thread_ttl_sweeper.start()
             stack.push_async_callback(thread_ttl_sweeper.stop)
 
-        yield
+        async with mcp_lifespan():
+            yield
 
 
 # Define core exception handlers
@@ -601,6 +603,10 @@ def create_app() -> FastAPI:
             application.exception_handler(exc_type)(handler)
 
         application.get("/")(root_handler)
+
+    # Mount MCP adapter unless disabled
+    if not (http_config or {}).get("disable_mcp", False):
+        mount_mcp(application, cors_config=cors_config)
 
     setup_prometheus_metrics(application)
 
